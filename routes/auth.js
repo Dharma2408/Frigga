@@ -6,6 +6,7 @@ const User = require('../models/User');
 const Admin = require('../models/Admin');
 const ALLOWED_EMAILS = require('../config/allowedEmails');
 const auth = require('../middleware/auth');
+const adminOnly = auth.adminOnly;
 
 // Signup - Email must be in the allowed list
 router.post('/signup', async (req, res) => {
@@ -162,13 +163,8 @@ router.get('/leaderboard/students', auth, async (req, res) => {
 });
 
 // Get admins leaderboard (based on Spurti Points)
-router.get('/leaderboard/admins', auth, async (req, res) => {
+router.get('/leaderboard/admins', auth, adminOnly, async (req, res) => {
   try {
-    // Only admins should see the admin leaderboard
-    const isAdminUser = req.user.role === 'admin' || (await Admin.findById(req.user.id)) !== null;
-    if (!isAdminUser) {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
     const admins = await Admin.find()
       .select('name email role spurtiPoints')
       .sort({ spurtiPoints: -1 });

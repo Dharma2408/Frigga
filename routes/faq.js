@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const FAQ = require('../models/FAQ');
 const auth = require('../middleware/auth');
+const adminOnly = auth.adminOnly;
 const { compareQuestions } = require('../utils/duplicateDetection');
 
 // Get all FAQs (public)
@@ -49,8 +50,8 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Create FAQ (authenticated)
-router.post('/', auth, async (req, res) => {
+// Create FAQ (administrator only)
+router.post('/', auth, adminOnly, async (req, res) => {
   const { question, answer, section } = req.body;
 
   if (!question || !answer || !section) {
@@ -62,7 +63,8 @@ router.post('/', auth, async (req, res) => {
       question,
       answer,
       section,
-      createdBy: req.user.id
+      createdBy: req.admin._id,
+      createdByModel: 'Admin'
     });
 
     const savedFAQ = await newFAQ.save();
@@ -73,8 +75,8 @@ router.post('/', auth, async (req, res) => {
   }
 });
 
-// Update FAQ (authenticated)
-router.put('/:id', auth, async (req, res) => {
+// Update FAQ (administrator only)
+router.put('/:id', auth, adminOnly, async (req, res) => {
   const { question, answer, section } = req.body;
 
   try {
@@ -96,8 +98,8 @@ router.put('/:id', auth, async (req, res) => {
   }
 });
 
-// Delete FAQ (authenticated)
-router.delete('/:id', auth, async (req, res) => {
+// Delete FAQ (administrator only)
+router.delete('/:id', auth, adminOnly, async (req, res) => {
   try {
     const faq = await FAQ.findByIdAndDelete(req.params.id);
     if (!faq) {

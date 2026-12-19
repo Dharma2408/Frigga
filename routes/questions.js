@@ -5,6 +5,8 @@ const FAQ = require('../models/FAQ');
 const User = require('../models/User');
 const Admin = require('../models/Admin');
 const auth = require('../middleware/auth');
+const adminOnly = auth.adminOnly;
+const resolveIdentity = auth.resolveIdentity;
 const {
   DUPLICATE_CONFIDENCE_THRESHOLD,
   compareQuestions,
@@ -122,9 +124,13 @@ router.get('/', async (req, res) => {
 });
 
 // Get current user's own questions
-router.get('/my', auth, async (req, res) => {
+router.get('/my', auth, resolveIdentity, async (req, res) => {
   try {
-    const questions = await Question.find({ createdBy: req.user.id, promotedToFAQ: { $ne: 'approved' } })
+    const questions = await Question.find({
+      createdBy: req.identity.id,
+      createdByModel: req.identity.model,
+      promotedToFAQ: { $ne: 'approved' }
+    })
       .populate('createdBy', 'name email role spurtiPoints')
       .populate('replies.createdBy', 'name email role spurtiPoints')
       .populate('replies.upvotes', 'name email')
@@ -139,7 +145,7 @@ router.get('/my', auth, async (req, res) => {
   }
 });
 
-router.post('/', auth, async (req, res) => {
+router.post('/', auth, resolveIdentity, async (req, res) => {
   const { question, confirmSimilar = false } = req.body;
   
   if (!question || question.trim().length === 0) {
@@ -171,8 +177,8 @@ router.post('/', auth, async (req, res) => {
     
     const newQuestion = new Question({
       question: question.trim(),
-      createdBy: req.user.id,
-      createdByModel: req.user.role === 'admin' ? 'Admin' : 'User',
+      createdBy: req.identity.id,
+      createdByModel: req.identity.model,
       similarity: bestMatch ? bestMatch.score : 0,
       similarityPercent: bestMatch ? bestMatch.confidence : 0,
       similarTo: bestMatch ? bestMatch.data._id : null,
@@ -266,7 +272,7 @@ router.post('/:id/downvote', auth, async (req, res) => {
   }
 });
 
-router.post('/:id/reply', auth, async (req, res) => {
+router.post('/:id/reply', auth, resolveIdentity, async (req, res) => {
   const { text } = req.body;
   
   if (!text || text.trim().length === 0) {
@@ -281,26 +287,21 @@ router.post('/:id/reply', auth, async (req, res) => {
     
     question.replies.push({
       text: text.trim(),
-      createdBy: req.user.id,
-      createdByModel: req.user.role === 'admin' ? 'Admin' : 'User'
+      createdBy: req.identity.id,
+      createdByModel: req.identity.model
     });
     
     await question.save();
 
     // Notify question owner
-    if (question.createdBy && question.createdBy.toString() !== req.user.id) {
+    if (question.createdBy
+      && (question.createdBy.toString() !== req.identity.id.toString()
+        || question.createdByModel !== req.identity.model)) {
       try {
         const Notification = require('../models/Notification');
-        let replyUser;
-        let displayName = 'A student';
-        if (req.user.role === 'admin') {
-          const Admin = require('../models/Admin');
-          replyUser = await Admin.findById(req.user.id);
-          displayName = replyUser ? `Admin ${replyUser.name}` : 'An Admin';
-        } else {
-          replyUser = await User.findById(req.user.id);
-          displayName = replyUser ? replyUser.name : 'A student';
-        }
+        const displayName = req.identity.model === 'Admin'
+          ? `Admin ${req.identity.account.name}`
+          : req.identity.account.name;
 
         const newNotification = new Notification({
           userId: question.createdBy,
@@ -385,15 +386,16 @@ router.post('/:id/replies/:replyId/downvote', auth, async (req, res) => {
   }
 });
 
-router.post('/:id/replies/:replyId/solution', auth, async (req, res) => {
+router.post('/:id/replies/:replyId/solution', auth, resolveIdentity, async (req, res) => {
   try {
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
     }
 
-    const isAsker = question.createdBy?.toString() === req.user.id;
-    const isAdmin = req.user.role === 'admin';
+    const isAsker = question.createdBy?.toString() === req.identity.id.toString()
+      && question.createdByModel === req.identity.model;
+    const isAdmin = req.identity.model === 'Admin';
 
     if (!isAsker && !isAdmin) {
       return res.status(403).json({ message: 'Only the asker or an admin can mark a solution' });
@@ -432,8 +434,8 @@ router.post('/:id/replies/:replyId/solution', auth, async (req, res) => {
 
     // 2. Mark/unmark selected reply
     reply.isSolution = shouldMark;
-    reply.markedSolutionBy = shouldMark ? req.user.id : null;
-    reply.markedSolutionByModel = shouldMark ? (req.user.role === 'admin' ? 'Admin' : 'User') : 'User';
+    reply.markedSolutionBy = shouldMark ? req.identity.id : null;
+    reply.markedSolutionByModel = req.identity.model;
 
     await question.save();
 
@@ -472,12 +474,8 @@ router.post('/:id/replies/:replyId/solution', auth, async (req, res) => {
   }
 });
 
-router.get('/pending', auth, async (req, res) => {
+router.get('/pending', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-    
     const questions = await Question.find({ status: 'pending' })
       .populate('createdBy', 'name email role spurtiPoints')
       .populate('replies.createdBy', 'name email role spurtiPoints')
@@ -493,12 +491,8 @@ router.get('/pending', auth, async (req, res) => {
   }
 });
 
-router.get('/faq-requests', auth, async (req, res) => {
+router.get('/faq-requests', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-    
     const questions = await Question.find({
       upvoteCount: { $gte: 20 },
       promotedToFAQ: 'none',
@@ -520,12 +514,8 @@ router.get('/faq-requests', auth, async (req, res) => {
   }
 });
 
-router.post('/:id/approve', auth, async (req, res) => {
+router.post('/:id/approve', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-    
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
@@ -537,7 +527,8 @@ router.post('/:id/approve', auth, async (req, res) => {
       question: finalQuestionText,
       answer: req.body.answer || 'Answer to be added',
       section: req.body.section || 'Community Contribution',
-      createdBy: req.user.id
+      createdBy: req.admin._id,
+      createdByModel: 'Admin'
     });
     
     await faq.save();
@@ -573,12 +564,8 @@ router.post('/:id/approve', auth, async (req, res) => {
   }
 });
 
-router.post('/:id/deny-faq', auth, async (req, res) => {
+router.post('/:id/deny-faq', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-    
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
@@ -595,18 +582,13 @@ router.post('/:id/deny-faq', auth, async (req, res) => {
 });
 
 // PUT edit question text (Admin only)
-router.put('/:id', auth, async (req, res) => {
+router.put('/:id', auth, adminOnly, async (req, res) => {
   const { question } = req.body;
   if (!question || question.trim().length === 0) {
     return res.status(400).json({ message: 'Question text is required' });
   }
 
   try {
-    const Admin = require('../models/Admin');
-    if (req.user.role !== 'admin' && !(await Admin.findById(req.user.id))) {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-
     const q = await Question.findById(req.params.id);
     if (!q) {
       return res.status(404).json({ message: 'Question not found' });
@@ -622,15 +604,17 @@ router.put('/:id', auth, async (req, res) => {
   }
 });
 
-router.delete('/:id', auth, async (req, res) => {
+router.delete('/:id', auth, resolveIdentity, async (req, res) => {
   try {
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
     }
 
-    const isAdmin = req.user.role === 'admin' || (await Admin.findById(req.user.id));
-    const isAuthor = question.createdBy && question.createdBy.toString() === req.user.id;
+    const isAdmin = req.identity.model === 'Admin';
+    const isAuthor = question.createdBy
+      && question.createdBy.toString() === req.identity.id.toString()
+      && question.createdByModel === req.identity.model;
 
     if (!isAdmin && !isAuthor) {
       return res.status(403).json({ message: 'Access denied' });
@@ -651,13 +635,8 @@ router.delete('/:id', auth, async (req, res) => {
 });
 
 // GET all reported questions and replies (Admin only)
-router.get('/reported', auth, async (req, res) => {
+router.get('/reported', auth, adminOnly, async (req, res) => {
   try {
-    // Allow if role is 'admin' in JWT, or fallback to DB check for older tokens
-    if (req.user.role !== 'admin' && !(await Admin.findById(req.user.id))) {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-
     // Find all questions with reports or containing replies with reports
     const questions = await Question.find({
       $or: [
@@ -722,7 +701,7 @@ router.get('/reported', auth, async (req, res) => {
 });
 
 // POST report a question
-router.post('/:id/report', auth, async (req, res) => {
+router.post('/:id/report', auth, resolveIdentity, async (req, res) => {
   const { reason } = req.body;
   try {
     const question = await Question.findById(req.params.id);
@@ -731,15 +710,17 @@ router.post('/:id/report', auth, async (req, res) => {
     }
 
     const alreadyReported = question.reports.some(
-      r => r.reportedBy && r.reportedBy.toString() === req.user.id
+      r => r.reportedBy
+        && r.reportedBy.toString() === req.identity.id.toString()
+        && r.reportedByModel === req.identity.model
     );
     if (alreadyReported) {
       return res.status(400).json({ message: 'You have already reported this question' });
     }
 
     question.reports.push({
-      reportedBy: req.user.id,
-      reportedByModel: req.user.role === 'admin' ? 'Admin' : 'User',
+      reportedBy: req.identity.id,
+      reportedByModel: req.identity.model,
       reason: reason || ''
     });
 
@@ -752,7 +733,7 @@ router.post('/:id/report', auth, async (req, res) => {
 });
 
 // POST report a reply
-router.post('/:id/replies/:replyId/report', auth, async (req, res) => {
+router.post('/:id/replies/:replyId/report', auth, resolveIdentity, async (req, res) => {
   const { reason } = req.body;
   try {
     const question = await Question.findById(req.params.id);
@@ -766,15 +747,17 @@ router.post('/:id/replies/:replyId/report', auth, async (req, res) => {
     }
 
     const alreadyReported = reply.reports.some(
-      r => r.reportedBy && r.reportedBy.toString() === req.user.id
+      r => r.reportedBy
+        && r.reportedBy.toString() === req.identity.id.toString()
+        && r.reportedByModel === req.identity.model
     );
     if (alreadyReported) {
       return res.status(400).json({ message: 'You have already reported this reply' });
     }
 
     reply.reports.push({
-      reportedBy: req.user.id,
-      reportedByModel: req.user.role === 'admin' ? 'Admin' : 'User',
+      reportedBy: req.identity.id,
+      reportedByModel: req.identity.model,
       reason: reason || ''
     });
 
@@ -787,12 +770,8 @@ router.post('/:id/replies/:replyId/report', auth, async (req, res) => {
 });
 
 // POST dismiss reports of a question (Admin only)
-router.post('/:id/dismiss-reports', auth, async (req, res) => {
+router.post('/:id/dismiss-reports', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
@@ -809,12 +788,8 @@ router.post('/:id/dismiss-reports', auth, async (req, res) => {
 });
 
 // POST dismiss reports of a reply (Admin only)
-router.post('/:id/replies/:replyId/dismiss-reports', auth, async (req, res) => {
+router.post('/:id/replies/:replyId/dismiss-reports', auth, adminOnly, async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });
@@ -836,7 +811,7 @@ router.post('/:id/replies/:replyId/dismiss-reports', auth, async (req, res) => {
 });
 
 // DELETE a reply (Admin or Author)
-router.delete('/:id/replies/:replyId', auth, async (req, res) => {
+router.delete('/:id/replies/:replyId', auth, resolveIdentity, async (req, res) => {
   try {
     const question = await Question.findById(req.params.id);
     if (!question) {
@@ -848,8 +823,10 @@ router.delete('/:id/replies/:replyId', auth, async (req, res) => {
       return res.status(404).json({ message: 'Reply not found' });
     }
 
-    const isAdmin = req.user.role === 'admin' || (await Admin.findById(req.user.id));
-    const isAuthor = reply.createdBy && reply.createdBy.toString() === req.user.id;
+    const isAdmin = req.identity.model === 'Admin';
+    const isAuthor = reply.createdBy
+      && reply.createdBy.toString() === req.identity.id.toString()
+      && reply.createdByModel === req.identity.model;
 
     if (!isAdmin && !isAuthor) {
       return res.status(403).json({ message: 'Access denied' });
@@ -871,18 +848,13 @@ router.delete('/:id/replies/:replyId', auth, async (req, res) => {
 });
 
 // PUT edit reply text (Admin only)
-router.put('/:id/replies/:replyId', auth, async (req, res) => {
+router.put('/:id/replies/:replyId', auth, adminOnly, async (req, res) => {
   const { text } = req.body;
   if (!text || text.trim().length === 0) {
     return res.status(400).json({ message: 'Reply text is required' });
   }
 
   try {
-    const Admin = require('../models/Admin');
-    if (req.user.role !== 'admin' && !(await Admin.findById(req.user.id))) {
-      return res.status(403).json({ message: 'Admin access required' });
-    }
-
     const question = await Question.findById(req.params.id);
     if (!question) {
       return res.status(404).json({ message: 'Question not found' });

@@ -18,7 +18,12 @@ const FAQSchema = new mongoose.Schema({
   },
   createdBy: {
     type: mongoose.Schema.Types.ObjectId,
-    ref: 'User'
+    refPath: 'createdByModel'
+  },
+  createdByModel: {
+    type: String,
+    enum: ['User', 'Admin'],
+    default: 'User'
   }
 }, {
   timestamps: true
